@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101522">
+<title>Mobile Project Studio</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1020;color:#f5f7ff;font-family:Arial,sans-serif}
+header{padding:25px 20px;background:linear-gradient(135deg,#18294d,#101522)}
+header small{color:#9eafff}
+h1{font-size:25px;margin:10px 0}
+p{color:#aab5cb;line-height:1.5}
+main{padding:18px;max-width:750px;margin:auto}
+.card{background:#151e32;border:1px solid #293653;border-radius:17px;padding:18px;margin:14px 0}
+.card h2{font-size:17px;margin-top:0}
+input{width:100%;padding:14px;border-radius:10px;border:1px solid #394866;background:#0b1222;color:white;margin:8px 0}
+button{border:0;border-radius:10px;background:#647cff;color:white;padding:13px 17px;font-weight:bold;margin:5px 3px 5px 0}
+button.secondary{background:#263653}
+input[type=file]{padding:10px}
+.result{white-space:pre-wrap;overflow-wrap:anywhere;color:#b9c9ff;font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tile{background:#1d2942;padding:15px;border-radius:13px}
+footer{text-align:center;color:#71809d;padding:25px;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+<small>PROJECT MANAGEMENT SYSTEM</small>
+<h1>🚀 Mobile Project Studio</h1>
+<p>Projelerini keşfet, analiz et ve çalıştırmaya hazırla.</p>
+</header>
+
+<main>
+<section class="card">
+<h2>📊 Kontrol Paneli</h2>
+<div class="grid">
+<div class="tile">📁<br>Dosya Analizi</div>
+<div class="tile">🐙<br>GitHub Projeleri</div>
+<div class="tile">🌐<br>Website Cloner</div>
+<div class="tile">📦<br>APK Hazırlama</div>
+</div>
+</section>
+
+<section class="card">
+<h2>📂 Proje Dosyası Analizi</h2>
+<p>Bir dosya seç. Studio dosya türünü tanısın.</p>
+<input type="file" id="file">
+<button onclick="analyze()">Projeyi Analiz Et</button>
+<div class="result" id="fileResult"></div>
+</section>
+
+<section class="card">
+<h2>🐙 GitHub Projesi</h2>
+<p>Herkese açık bir GitHub repository adresi gir.</p>
+<input id="repo" placeholder="https://github.com/kullanici/proje">
+<button onclick="openRepo()">Projeyi İncele</button>
+<div class="result" id="repoResult"></div>
+</section>
+
+<section class="card">
+<h2>🌐 Website Cloner</h2>
+<p>İzin sahibi olduğun bir internet sitesini çevrimdışı arşivleme sürecine hazırla.</p>
+<input id="site" placeholder="https://ornek.com">
+<button onclick="prepareSite()">Siteyi Hazırla</button>
+<div class="result" id="siteResult"></div>
+</section>
+
+<section class="card">
+<h2>🧰 Proje Laboratuvarı</h2>
+<p>HTML dosyalarını tarayıcıda açabilirsin. Diğer projeler için uygun çalışma ve derleme ortamı gerekir.</p>
+<input type="file" id="htmlFile" accept=".html,.htm">
+<button onclick="runHTML()">HTML Projesini Aç</button>
+<div class="result" id="htmlResult"></div>
+</section>
+
+<section class="card">
+<h2>⚙️ Sistem Bilgisi</h2>
+<div class="result" id="system"></div>
+</section>
+</main>
+
+<footer>Mobile Project Studio • Version 1.0</footer>
+
+<script>
+function analyze(){
+ const f=document.getElementById('file').files[0];
+ const out=document.getElementById('fileResult');
+ if(!f){out.textContent='Önce bir dosya seç.';return;}
+ const ext=f.name.split('.').pop().toLowerCase();
+ const types={
+ html:'HTML web projesi',
+ htm:'HTML web projesi',
+ py:'Python projesi',
+ zip:'ZIP arşivi',
+ rar:'RAR arşivi',
+ apk:'Android uygulaması',
+ json:'JSON veri dosyası',
+ js:'JavaScript projesi',
+ css:'CSS dosyası',
+ java:'Java projesi',
+ kt:'Kotlin Android projesi',
+ cpp:'C++ projesi',
+ pdf:'PDF belgesi',
+ epub:'Dijital kitap'
+ };
+ out.textContent='Dosya: '+f.name+
+ '\nBoyut: '+(f.size/1024).toFixed(2)+' KB'+
+ '\nTür: '+(types[ext]||'Bilinmeyen dosya')+
+ '\n\nBu sürüm dosya türünü tanır; henüz tüm proje türlerini çalıştırmaz.';
+}
+function openRepo(){
+ const url=document.getElementById('repo').value.trim();
+ const out=document.getElementById('repoResult');
+ if(!/^https:\/\/github\.com\/[^/]+\/[^/]+/.test(url)){
+ out.textContent='Geçerli bir GitHub repository adresi gir.';return;
+ }
+ out.textContent='Repository adresi hazır. GitHub sayfası açılıyor.';
+ window.open(url,'_blank');
+}
+function prepareSite(){
+ const url=document.getElementById('site').value.trim();
+ const out=document.getElementById('siteResult');
+ try{
+ const u=new URL(url);
+ if(u.protocol!=='https:'&&u.protocol!=='http:')throw Error();
+ out.textContent='Adres hazır: '+u.href+
+ '\n\nBu sürüm henüz siteyi kopyalamaz. Gerçek arşivleme için ayrı bir sunucu veya GitHub Actions derleme sistemi gerekir.';
+ }catch(e){out.textContent='Geçerli bir HTTP veya HTTPS adresi gir.';}
+}
+function runHTML(){
+ const f=document.getElementById('htmlFile').files[0];
+ const out=document.getElementById('htmlResult');
+ if(!f){out.textContent='Bir HTML dosyası seç.';return;}
+ const url=URL.createObjectURL(f);
+ window.open(url,'_blank');
+ out.textContent='HTML dosyası açıldı.';
+}
+document.getElementById('system').textContent=
+'Platform: '+navigator.platform+
+'\nTarayıcı: '+navigator.userAgent+
+'\nBağlantı: '+(navigator.onLine?'Çevrimiçi':'Çevrimdışı');
+</script>
+</body>
+</html>
