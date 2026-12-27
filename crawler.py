@@ -152,4 +152,5 @@ async def main():
     print(f"Tamamlandı: {len(index)} JS-render HTML, {len(assets)} statik varlık, {len(errors)} hata.")
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main()) 
+    
