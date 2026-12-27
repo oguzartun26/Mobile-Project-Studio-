@@ -1,188 +1,155 @@
-
-import os
-import re
-import json
-import time
-import hashlib
-import ipaddress
-import socket
+import os, re, json, time, hashlib, socket, ipaddress, asyncio
 from collections import deque
 from urllib.parse import urljoin, urlparse, urldefrag
 from urllib.robotparser import RobotFileParser
+from playwright.async_api import async_playwright
 
-import requests
-from bs4 import BeautifulSoup
+START_URL = os.environ["WEBSITE"].strip()
+MAX_PAGES = min(max(int(os.getenv("MAX_PAGES", "25")), 1), 100)
+DELAY = max(float(os.getenv("CRAWL_DELAY", "1.5")), 1.5)
+OUT = "offline_archive"
+ASSET_LIMIT = 5 * 1024 * 1024
+UA = "MobileProjectStudioArchive/4.1 (public rendered-page archive)"
+ASSET_TYPES = {"stylesheet", "script", "image", "font"}
 
-USER_AGENT = "MobileProjectStudioBot/1.0"
-OUTPUT = "offline_archive"
-MAX_PAGES = int(os.getenv("MAX_PAGES", "5000"))
-DELAY = float(os.getenv("CRAWL_DELAY", "1.0"))
-TIMEOUT = 20
-
-session = requests.Session()
-session.headers.update({"User-Agent": USER_AGENT})
-
-def safe_url(url):
+def valid_public_host(host):
     try:
-        p = urlparse(url)
-        if p.scheme not in ("http", "https"):
-            return False
-        if not p.hostname:
-            return False
-        if p.username or p.password:
-            return False
-
-        addresses = socket.getaddrinfo(
-            p.hostname, p.port or (443 if p.scheme == "https" else 80)
-        )
-        for address in addresses:
-            ip = ipaddress.ip_address(address[4][0])
-            if not ip.is_global:
-                return False
-        return True
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        ips = {ipaddress.ip_address(x[4][0]) for x in infos}
+        return bool(ips) and all(ip.is_global for ip in ips)
     except Exception:
         return False
 
-def clean_url(url):
-    return urldefrag(url)[0]
+def normalized(url):
+    url, _ = urldefrag(url)
+    p = urlparse(url)
+    if p.scheme != "https" or not p.hostname or not valid_public_host(p.hostname):
+        return None
+    # Ignore query strings: this archive is for public page structure, not query/result harvesting.
+    return p._replace(query="", fragment="").geturl()
 
-def get_robots(base):
-    parser = RobotFileParser()
-    parser.set_url(urljoin(base, "/robots.txt"))
+def robots_allows(base, url):
+    rp = RobotFileParser()
+    rp.set_url(urljoin(base, "/robots.txt"))
     try:
-        parser.read()
+        import requests
+        r = requests.get(rp.url, headers={"User-Agent": UA}, timeout=12)
+        if r.status_code >= 400:
+            return False
+        rp.parse(r.text.splitlines())
+        return rp.can_fetch(UA, url)
     except Exception:
-        pass
-    return parser
+        return False
 
-def page_text(soup):
-    for tag in soup(["script", "style", "noscript", "svg"]):
-        tag.decompose()
-    return re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+def safe_asset_name(url, content_type):
+    ext = os.path.splitext(urlparse(url).path)[1][:10]
+    if not ext or not re.match(r"^\.[a-zA-Z0-9]{1,8}$", ext):
+        ext = {
+            "text/css": ".css", "application/javascript": ".js",
+            "image/png": ".png", "image/jpeg": ".jpg",
+            "image/webp": ".webp", "image/svg+xml": ".svg",
+            "font/woff2": ".woff2", "font/woff": ".woff"
+        }.get(content_type.split(";")[0].strip(), ".bin")
+    return hashlib.sha256(url.encode()).hexdigest() + ext
 
-def crawl(start_url):
-    start_url = clean_url(start_url)
-    parsed = urlparse(start_url)
-    origin = (parsed.scheme, parsed.netloc)
+async def main():
+    os.makedirs(os.path.join(OUT, "pages"), exist_ok=True)
+    os.makedirs(os.path.join(OUT, "assets"), exist_ok=True)
+    start = normalized(START_URL)
+    if not start:
+        raise SystemExit("URL güvenli HTTPS adresi olarak doğrulanamadı.")
+    base = f"{urlparse(start).scheme}://{urlparse(start).netloc}"
+    if not robots_allows(base, start):
+        raise SystemExit("robots.txt erişime izin vermiyor veya okunamıyor; arşiv durduruldu.")
 
-    if not safe_url(start_url):
-        raise ValueError("Güvenli ve herkese açık bir HTTP(S) adresi gir.")
+    queue, seen, index, assets, errors = deque([start]), set(), [], {}, []
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        context = await browser.new_context(user_agent=UA, ignore_https_errors=False)
+        page = await context.new_page()
+        page.set_default_navigation_timeout(30000)
 
-    os.makedirs(OUTPUT, exist_ok=True)
-    os.makedirs(os.path.join(OUTPUT, "pages"), exist_ok=True)
+        async def capture_response(response):
+            try:
+                req = response.request
+                if req.resource_type not in ASSET_TYPES or response.status != 200:
+                    return
+                url = normalized(response.url)
+                if not url or urlparse(url).netloc != urlparse(start).netloc or url in assets:
+                    return
+                headers = await response.all_headers()
+                ctype = headers.get("content-type", "")
+                body = await response.body()
+                if len(body) > ASSET_LIMIT:
+                    return
+                name = safe_asset_name(url, ctype)
+                rel = "assets/" + name
+                with open(os.path.join(OUT, rel), "wb") as f:
+                    f.write(body)
+                assets[url] = rel
+            except Exception:
+                pass
 
-    robots = get_robots(start_url)
-    queue = deque([start_url])
-    visited = set()
-    index = []
-    forms = []
-    errors = []
+        page.on("response", lambda response: asyncio.create_task(capture_response(response)))
 
-    while queue and len(visited) < MAX_PAGES:
-        url = clean_url(queue.popleft())
-
-        if url in visited:
-            continue
-
-        p = urlparse(url)
-        if (p.scheme, p.netloc) != origin:
-            continue
-
-        if not safe_url(url):
-            continue
-
-        if not robots.can_fetch(USER_AGENT, url):
-            continue
-
-        visited.add(url)
-
-        try:
-            response = session.get(
-                url, timeout=TIMEOUT, allow_redirects=True
-            )
-            response.raise_for_status()
-
-            final_url = clean_url(response.url)
-            final = urlparse(final_url)
-
-            if (final.scheme, final.netloc) != origin:
+        while queue and len(seen) < MAX_PAGES:
+            url = queue.popleft()
+            if url in seen:
                 continue
-
-            content_type = response.headers.get("Content-Type", "").lower()
-            if "text/html" not in content_type:
+            if not robots_allows(base, url):
                 continue
+            seen.add(url)
+            try:
+                response = await page.goto(url, wait_until="networkidle", timeout=30000)
+                if not response or response.status != 200:
+                    errors.append({"url": url, "error": "Sayfa yüklenemedi veya HTTP 200 değil"})
+                    continue
+                final = normalized(page.url)
+                if not final or urlparse(final).netloc != urlparse(start).netloc:
+                    continue
 
-            soup = BeautifulSoup(response.text, "html.parser")
-            title = soup.title.get_text(strip=True) if soup.title else ""
+                # Allow common client-side rendering to settle; do not click or submit anything.
+                await page.wait_for_timeout(1200)
+                title = await page.title()
+                rendered_html = await page.content()
+                rendered_text = await page.locator("body").inner_text(timeout=8000)
+                links = await page.locator("a[href]").evaluate_all(
+                    "(els) => els.map(a => a.href).filter(Boolean)"
+                )
 
-            text = page_text(soup)
-            filename = hashlib.sha256(
-                final_url.encode("utf-8")
-            ).hexdigest() + ".html"
+                # Strip interactive controls and inline scripts from the saved copy.
+                safe_html = await page.evaluate("""() => { const clone = document.documentElement.cloneNode(true); clone.querySelectorAll('form,input,textarea,select,button,iframe,object,embed,script').forEach(e => e.remove()); clone.querySelectorAll('[contenteditable=true]').forEach(e => e.removeAttribute('contenteditable')); return '<!doctype html>\\n' + clone.outerHTML; }""")
 
-            path = os.path.join(OUTPUT, "pages", filename)
-            with open(path, "w", encoding="utf-8") as file:
-                file.write(response.text)
-
-            index.append({
-                "url": final_url,
-                "title": title,
-                "text": text,
-                "file": "pages/" + filename
-            })
-
-            for form in soup.find_all("form"):
-                forms.append({
-                    "page": final_url,
-                    "method": form.get("method", "get").lower(),
-                    "action": urljoin(
-                        final_url, form.get("action") or final_url
-                    ),
-                    "inputs": [
-                        {
-                            "name": item.get("name"),
-                            "type": item.get("type", "text")
-                        }
-                        for item in form.find_all(["input", "select"])
-                        if item.get("name")
-                    ]
+                page_id = hashlib.sha256(url.encode()).hexdigest()[:20]
+                html_path = f"pages/{page_id}.html"
+                with open(os.path.join(OUT, html_path), "w", encoding="utf-8") as f:
+                    f.write(safe_html)
+                index.append({
+                    "title": title or url, "url": url, "file": html_path,
+                    "text": rendered_text[:20000]
                 })
 
-            for link in soup.find_all("a", href=True):
-                target = clean_url(urljoin(final_url, link["href"]))
-                tp = urlparse(target)
+                for href in links:
+                    nxt = normalized(href)
+                    if nxt and urlparse(nxt).netloc == urlparse(start).netloc and nxt not in seen:
+                        queue.append(nxt)
 
-                if (tp.scheme, tp.netloc) == origin and target not in visited:
-                    queue.append(target)
+                print(f"[{len(seen)}/{MAX_PAGES}] JS render tamam: {title or url}")
+                await asyncio.sleep(DELAY)
+            except Exception as e:
+                errors.append({"url": url, "error": str(e)[:300]})
 
-            print(f"Arşivlendi: {final_url}")
+        await browser.close()
 
-            time.sleep(DELAY)
-
-        except Exception as error:
-            errors.append({"url": url, "error": str(error)})
-            print(f"Atlandı: {url}")
-
-    with open(os.path.join(OUTPUT, "search_index.json"),
-              "w", encoding="utf-8") as file:
-        json.dump(index, file, ensure_ascii=False, indent=2)
-
-    with open(os.path.join(OUTPUT, "search_forms.json"),
-              "w", encoding="utf-8") as file:
-        json.dump(forms, file, ensure_ascii=False, indent=2)
-
-    with open(os.path.join(OUTPUT, "errors.json"),
-              "w", encoding="utf-8") as file:
-        json.dump(errors, file, ensure_ascii=False, indent=2)
-
-    print(f"\nTamamlandı. Arşivlenen HTML sayfası: {len(index)}")
-    print(f"Bulunan arama/form alanı: {len(forms)}")
+    with open(os.path.join(OUT, "search_index.json"), "w", encoding="utf-8") as f:
+        json.dump(index, f, ensure_ascii=False)
+    with open(os.path.join(OUT, "assets.json"), "w", encoding="utf-8") as f:
+        json.dump(assets, f, ensure_ascii=False, indent=2)
+    with open(os.path.join(OUT, "errors.json"), "w", encoding="utf-8") as f:
+        json.dump(errors, f, ensure_ascii=False, indent=2)
+    with open(os.path.join(OUT, "summary.json"), "w", encoding="utf-8") as f:
+        json.dump({"pages": len(index), "assets": len(assets), "errors": len(errors)}, f, indent=2)
+    print(f"Tamamlandı: {len(index)} JS-render HTML, {len(assets)} statik varlık, {len(errors)} hata.")
 
 if __name__ == "__main__":
-    import sys
-
-    if len(sys.argv) < 2:
-        print("Kullanım: python crawler.py https://example.com")
-        raise SystemExit(1)
-
-    crawl(sys.argv[1])
+    asyncio.run(main())
